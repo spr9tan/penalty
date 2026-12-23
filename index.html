@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Пенальти</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+html,body{margin:0;height:100%;background:#12355b;color:#fff;font:600 18px system-ui,sans-serif}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center}
+h1{margin:0;font-size:28px}
+canvas{width:min(100vw,420px,55vh);touch-action:manipulation}
+button{font:inherit;padding:12px 28px;border:0;border-radius:10px;background:#ffd23f;color:#12355b}
+#dots{letter-spacing:6px;min-height:24px}
+</style>
+</head>
+<body>
+<h1>Пенальти</h1>
+<div id="dots"></div>
+<canvas id="c" width="400" height="420" aria-label="Нажмите на ворота, чтобы ударить"></canvas>
+<div id="msg" aria-live="polite"></div>
+<button id="again" hidden>Играть ещё</button>
+<button id="snd">Выключить звук</button>
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); tg.disableVerticalSwipes && tg.disableVerticalSwipes(); }
+const c = document.getElementById('c'), x = c.getContext('2d');
+const $ = id => document.getElementById(id);
+let best = 0;
+try { best = +localStorage.getItem('best') || 0; } catch (e) {}
+let shots, goals, ball, keeper, busy;
+
+// музыка синтезируется прямо в браузере, файлы не нужны
+let ac, master, beat = 0, next = 0, muted = false;
+function tone(f, t, d, type, v) {
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.value = f;
+  g.gain.setValueAtTime(v, t);
+  g.gain.exponentialRampToValueAtTime(.001, t + d);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + d);
+}
+const hz = n => 220 * Math.pow(2, n / 12);
+const melody = [12,null,15,17,19,null,17,15, 12,null,10,12,15,null,null,null,
+                17,null,19,22,19,null,17,15, 17,15,12,10,12,null,null,null];
+const bass = [0,0,-4,-4,-2,-2,0,0];
+function music() {
+  while (next < ac.currentTime + .2) {
+    const i = beat % 32;
+    if (melody[i] !== null) tone(hz(melody[i]), next, .18, 'square', .06);
+    if (i % 2 === 0) tone(hz(bass[i / 4 | 0] - 12), next, .2, 'triangle', .2);
+    if (i % 4 === 0) tone(60, next, .12, 'sine', .4);
+    beat++; next += .17;
+  }
+}
+function audio() {
+  if (!ac) {
+    const A = window.AudioContext || window.webkitAudioContext;
+    if (!A) return;
+    ac = new A(); master = ac.createGain(); master.connect(ac.destination);
+    master.gain.value = muted ? 0 : 1;
+    next = ac.currentTime; setInterval(music, 50);
+  }
+  ac.resume();
+}
+function jingle(goal) {
+  if (!ac) return;
+  (goal ? [12,16,19,24] : [7,3,-2]).forEach((n, i) =>
+    tone(hz(n), ac.currentTime + i * .1, .3, 'sawtooth', .12));
+}
+document.addEventListener('pointerup', audio);
+document.addEventListener('visibilitychange', () => ac && (document.hidden ? ac.suspend() : ac.resume()));
+
+function draw() {
+  x.fillStyle = '#2e8b57'; x.fillRect(0, 0, 400, 420);
+  x.fillStyle = '#319660';
+  for (let y = 0; y < 420; y += 80) x.fillRect(0, y, 400, 40);
+  x.strokeStyle = '#fff'; x.lineWidth = 8;
+  x.strokeRect(50, 40, 300, 160);
+  x.lineWidth = 1; x.globalAlpha = .4; x.beginPath();
+  for (let i = 70; i < 350; i += 20) { x.moveTo(i, 40); x.lineTo(i, 200); }
+  for (let i = 60; i < 200; i += 20) { x.moveTo(50, i); x.lineTo(350, i); }
+  x.stroke(); x.globalAlpha = 1;
+  x.fillStyle = '#ffd23f'; // вратарь
+  x.fillRect(keeper.x - 20, keeper.y - 25, 40, 55);
+  x.fillRect(keeper.x - 38, keeper.y - 20, 76, 12);
+  x.beginPath(); x.arc(keeper.x, keeper.y - 40, 14, 0, 7); x.fill();
+  x.font = ball.s + 'px serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText('⚽', ball.x, ball.y);
+}
+
+function status() {
+  $('dots').textContent = shots.map(s => s ? '🟢' : '🔴').join('') + '⚪'.repeat(5 - shots.length);
+}
+
+function ready() {
+  ball = {x: 200, y: 370, s: 44}; keeper = {x: 200, y: 160}; busy = false; draw();
+}
+
+function start() {
+  shots = []; goals = 0; $('again').hidden = true;
+  $('msg').textContent = 'Нажмите на ворота. Рекорд: ' + best + ' из 5';
+  status(); ready();
+}
+
+c.onpointerdown = e => {
+  if (busy || shots.length >= 5) return;
+  const r = c.getBoundingClientRect();
+  const aim = {x: (e.clientX - r.left) * 400 / r.width, y: (e.clientY - r.top) * 420 / r.height};
+  if (aim.y > 260) return;
+  busy = true;
+  audio(); ac && tone(90, ac.currentTime, .15, 'triangle', .6);
+  // небольшой разброс: удар в самый угол может уйти мимо
+  const to = {x: aim.x + (Math.random() - .5) * 50, y: aim.y + (Math.random() - .5) * 50};
+  // в половине случаев вратарь угадывает удар
+  const jump = Math.random() < .5
+    ? {x: Math.max(135, Math.min(265, to.x)), y: Math.max(90, Math.min(160, to.y))}
+    : {x: [100, 200, 300][Math.random() * 3 | 0], y: Math.random() < .5 ? 90 : 160};
+  let t0;
+  function step(t) {
+    t0 ??= t;
+    const k = Math.min((t - t0) / 450, 1);
+    ball = {x: 200 + (to.x - 200) * k, y: 370 + (to.y - 370) * k, s: 44 - 18 * k};
+    keeper = {x: 200 + (jump.x - 200) * k, y: 160 + (jump.y - 160) * k};
+    draw();
+    if (k < 1) return requestAnimationFrame(step);
+    finish(to, jump);
+  }
+  requestAnimationFrame(step);
+};
+
+function finish(to, jump) {
+  const inGoal = to.x > 60 && to.x < 340 && to.y > 50 && to.y < 200;
+  const saved = inGoal && Math.abs(to.x - jump.x) < 55 && Math.abs(to.y - jump.y) < 60;
+  const goal = inGoal && !saved;
+  shots.push(goal); if (goal) goals++;
+  $('msg').textContent = goal ? 'Гол!' : saved ? 'Вратарь отбил' : 'Мимо ворот';
+  tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred(goal ? 'success' : 'error');
+  status(); jingle(goal);
+  setTimeout(() => {
+    if (shots.length < 5) return ready();
+    best = Math.max(best, goals);
+    try { localStorage.setItem('best', best); } catch (e) {}
+    $('msg').textContent = 'Забито ' + goals + ' из 5. Рекорд: ' + best;
+    $('again').hidden = false;
+  }, 800);
+}
+
+$('again').onclick = start;
+$('snd').onclick = () => {
+  muted = !muted; audio();
+  if (master) master.gain.value = muted ? 0 : 1;
+  $('snd').textContent = muted ? 'Включить звук' : 'Выключить звук';
+};
+start();
+</script>
+</body>
+</html>
